@@ -76,10 +76,33 @@ curl "https://sos.cactus.watch/api/sos/committee/101878?cycle=2026&type=PAC"
 
 ## GET /api/sos/reports/:id
 
-List filed reports for a committee.
+List filed reports for a single committee. Returns each report's name, reporting period, filing date, status ("On Time" / "N Day(s) Late"), and a fully-qualified PDF URL.
 
 ```bash
 curl "https://sos.cactus.watch/api/sos/reports/101878?cycle=2026"
+```
+
+## GET /api/sos/reports
+
+Global filing search across all committees in a date window. `start_date` and `end_date` are required (YYYY-MM-DD).
+
+| Query | Default |
+|-------|---------|
+| `start_date` | required |
+| `end_date` | required |
+| `cycle` | 2026 |
+| `filer_type` | — (candidate / pac / party / officeholder) |
+| `filer` | — (substring match against filer name) |
+| `start` | 0 |
+| `length` | 100 (max 200) |
+
+```bash
+# Every PAC's May 2026 filings
+curl "https://sos.cactus.watch/api/sos/reports?start_date=2026-05-01&end_date=2026-05-31&filer_type=pac&length=200"
+
+# Every late-filed report across the entire cycle
+curl "https://sos.cactus.watch/api/sos/reports?start_date=2025-01-01&end_date=2026-12-31&length=200" \
+  | jq '.rows[] | select(.status | contains("Late"))'
 ```
 
 ## GET /api/sos/search
@@ -129,18 +152,16 @@ VRKA (Prop 211) filings.
 | Query | Default |
 |-------|---------|
 | `cycle` | 2026 |
-| `filer` | filer name (partial) |
-| `filer_id` | exact |
-| `donor` | (none, may be no-op for VRKA) |
-| `min` | (none) |
+| `filer` | filer name (case-insensitive substring) |
 | `start` | 0 |
 | `length` | 50 |
+| `nocache` | `1` to bypass the 30-min KV cache |
 
 ```bash
-curl "https://sos.cactus.watch/api/sos/vrka?cycle=2026"
+curl "https://sos.cactus.watch/api/sos/vrka?cycle=2026&filer=Responsible%20Leadership"
 ```
 
-Returns FILING records (committee, report UUID, filed_at). See [VRKA and Prop 211](VRKA-and-Prop-211).
+Returns FILING records scraped from the AZ SOS VRKA page, newest-first: `{ filer_name, report_type, filed_date, pdf_url, cycle_year }`. Fetch `pdf_url` for the donor/spending detail. See [VRKA and Prop 211](VRKA-and-Prop-211).
 
 ## Response shape
 

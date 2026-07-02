@@ -84,9 +84,9 @@ Then compare totals, top vendors, top donors.
 sos_vrka_search(cycle=2026)
 ```
 
-Returns FILING records (committee + report UUID + filing date). 11 filings in 2026 as of writing — Our Voice Our Vote AZ PAC, Solutions for AZ, Arizona for Abortion Access, Open Society Action Fund, Chispa AZ PAC, etc.
+Returns FILING records (filer name, report type, filing date, PDF URL), newest-first — 25 filings in the 2026 cycle as of writing. Narrow with `filer_name="Responsible Leadership"` (case-insensitive substring).
 
-To see what's *inside* a VRKA filing, fetch the PDF directly from azsos.gov using the report UUID, or use `sos_search_transactions` with `category="IndependentExpenditures"`.
+To see what's *inside* a VRKA filing (original-source donors, campaign-media spending), fetch its `pdf_url` directly.
 
 ## Identify suspicious patterns
 
@@ -133,7 +133,20 @@ Returns every registered PAC with its income, expense, IE, and cash on hand for 
 sos_committee_reports(filer_id=101878, cycle=2026)
 ```
 
-Returns every filed report with periods. Cross-reference against the AZ filing schedule to see if anything was missed.
+Returns every filed report with periods, filing dates, status (e.g. "1 Day(s) Late"), and a fully-qualified PDF URL. Cross-reference against the AZ filing schedule to see if anything was missed.
+
+## Survey: every May Pre-Election filing across all PACs
+
+```
+sos_report_search(
+    start_date="2026-05-01",
+    end_date="2026-05-31",
+    filer_type="pac",
+    length=200
+)
+```
+
+Returns ~286 May Pre-Election filings in May 2026 with each filer's name, report period, status, and PDF URL. Use for compliance surveys and "what was filed this month" type questions without iterating per-filer.
 
 ## Composing investigations
 
@@ -143,6 +156,6 @@ A typical multi-step investigation:
 2. **Profile its money:** `sos_committee_transactions(entity_id=..., cycle=2026)`
 3. **Map the vendors:** for each unique vendor in the results, `sos_search_transactions(vendor_name=..., category="Expenditures")` to see who else paid them
 4. **Map the donors:** for each unique donor, `sos_search_transactions(donor_name=..., category="Income")` to see who else they gave to
-5. **Check VRKA compliance:** `sos_vrka_search(filer_id=...)` to see if they filed when they crossed the threshold
+5. **Check VRKA compliance:** `sos_vrka_search(filer_name="...")` to see if they filed when they crossed the threshold
 
 That's the standard investigative loop. The MCP makes each step a single tool call instead of a curl + parse + normalize cycle.

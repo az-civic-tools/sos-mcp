@@ -83,7 +83,7 @@ Returns all registered PACs with their cycle income, expense, IE, and cash balan
 ```
 sos_vrka_search(cycle=2026)
 ```
-Returns the list of committees that filed VRKA reports in the 2026 cycle. **Note:** VRKA returns filing records (committee + report UUID + filing date), not transactions. See [VRKA and Prop 211](VRKA-and-Prop-211).
+Returns the committees that filed VRKA reports in the 2026 cycle (filer name, report type, filing date, PDF URL), scraped from the AZ SOS page. **Note:** VRKA returns filing records, not transactions — fetch a filing's `pdf_url` for the donor detail. See [VRKA and Prop 211](VRKA-and-Prop-211).
 
 ## Next steps
 

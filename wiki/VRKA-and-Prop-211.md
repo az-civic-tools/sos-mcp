@@ -6,50 +6,43 @@ A.R.S. § 16-971 through § 16-979 codify the rules. Implementation lives in the
 
 ## What `sos_vrka_search` returns
 
-The upstream `VRKASearch` endpoint returns **filing records**, not transaction-level disclosures. Each row is:
+`sos_vrka_search` scrapes the AZ SOS VRKA index page and returns **filing records**, not transaction-level disclosures. Each row is:
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `committee_id` | int | EntityID of the committee that filed |
-| `committee_name` | string | Display name |
-| `report_id` | string (UUID) | The filing's report identifier |
-| `filed_at` | ISO 8601 | When the report was submitted |
+| `filer_name` | string | Committee/person that filed |
+| `report_type` | string | `Initial` \| `Supplemental` \| `Amended` \| `Excel` |
+| `filed_date` | string | As shown on the SOS page, e.g. `24 Jun 2026` |
+| `pdf_url` | string | Direct link to the filing PDF |
+| `cycle_year` | int | Calendar year of the filing (from its file path) |
 
-So a query for `cycle=2026` returns "every committee that filed a VRKA report in this cycle, and when". It does **not** return the original-source contributor data inside each filing.
+So a query for `cycle=2026` returns "every VRKA filing in this cycle's 2-year window, newest-first". It does **not** return the original-source contributor data inside each filing. Narrow with `filer_name` (case-insensitive substring).
+
+> **Source note:** SeeTheMoney's `VRKASearch` endpoint is a dead stub that returns a frozen ~11-row July-2024 list regardless of input, so the tool scrapes the authoritative SOS page (`azsos.gov/elections/campaign-finance/vrka-reporting`) instead. Because there's no committee EntityID on that page, results carry no `committee_id`/`report_id` — cross-reference to the underlying committee by name.
 
 ## How to get the contributor data
 
-Three options, ordered roughly by ease:
+### 1. Fetch the filing PDF (primary)
 
-### 1. Use `sos_search_transactions` with the appropriate filter
+Every row includes a ready-to-use `pdf_url`. Download it directly — the VRKA PDF lists the original-source contributors ($5K+) and the campaign-media spending, in a structured format. No path-discovery dance is needed anymore.
 
-The contributor data inside a VRKA filing usually corresponds to IE-category transactions on the underlying committee. Run:
+### 2. Cross-reference the underlying committee's IE transactions
+
+For structured (non-PDF) data, the spending inside a VRKA filing usually corresponds to IE-category transactions on the underlying committee. Look the committee up by `filer_name`, then:
 
 ```
 sos_search_transactions(
   category="IndependentExpenditures",
-  filer_id=<committee_id from VRKA result>,
+  filer_id=<EntityID from sos_lookup>,
   cycle=...
 )
 ```
 
 This won't be a perfect 1:1 match (VRKA reports include original-source pass-through donors that aren't on the underlying transaction record), but it's the closest structured data.
 
-### 2. Fetch the raw PDF from azsos.gov
+### 3. Local archive
 
-The `report_id` UUID maps to a public URL pattern at azsos.gov. The endpoint to discover the path prefix is `POST /Reporting/GetPublicReportsPath/`. Once you have the prefix, the URL pattern is roughly:
-
-```
-https://azsos.gov/<path>/<report_id>.pdf
-```
-
-This isn't proxied yet by the MCP. To pull the PDF, you'd need to:
-
-1. Hit `GetPublicReportsPath` to get the current path prefix
-2. Construct the full URL with the `report_id`
-3. Download and parse the PDF
-
-The PDFs include the original-source contributor list in a structured format.
+For Alex's own committees of interest, local copies of VRKA filings live in `~/Documents/development/az-campaign-finance/vrka_filings/` (currently AZFRG only). Worth expanding.
 
 ### 3. Local archive
 
@@ -100,7 +93,7 @@ These gaps are the basis for several pending CEC complaints — see [Disclosure 
 If you find a committee that should have filed VRKA but didn't:
 
 1. Verify the committee's IE spending crossed $50K in the calendar year (use `sos_committee_transactions` filtered to IE)
-2. Verify no VRKA filing exists (use `sos_vrka_search(filer_id=...)`)
+2. Verify no VRKA filing exists (use `sos_vrka_search(filer_name="...")`)
 3. File a complaint with the AZ CEC under R2-20-808
 
 Templates and prior complaints live in the [az-campaign-finance project](https://github.com/Logvin/az-campaign-finance/tree/main/complaints).

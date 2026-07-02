@@ -1,6 +1,6 @@
 # MCP Tools
 
-Reference for all 7 tools exposed by the SOS MCP server. Every response includes a disclaimer footer pointing to seethemoney.az.gov as the authoritative source.
+Reference for all 9 tools exposed by the SOS MCP server. Every response includes a disclaimer footer pointing to seethemoney.az.gov as the authoritative source.
 
 ## sos_lookup
 
@@ -113,23 +113,28 @@ Prop 211 Voter's Right To Know Act filings.
 | Input | Type | Default |
 |-------|------|---------|
 | `cycle` | int | 2026 |
-| `filer_name` | string | — |
-| `filer_id` | int | — |
+| `filer_name` | string (case-insensitive substring) | — |
 | `start` | int | 0 |
 | `length` | int 1–200 | 50 |
 
-**IMPORTANT — this returns FILINGS, not transactions.** Each row is `{ committee_id, committee_name, report_id (UUID), filed_at }`. To see the actual original-source contributors disclosed in a VRKA filing, you need to either:
+**Source:** scraped live from the AZ SOS VRKA index page (`azsos.gov/elections/campaign-finance/vrka-reporting`), NOT SeeTheMoney — see the note below. Filings in the cycle's 2-year window are returned newest-first; narrow with `filer_name`.
 
-- Use `sos_search_transactions` with `category="IndependentExpenditures"`
-- Fetch the raw PDF from azsos.gov using the `report_id`
+**IMPORTANT — this returns FILINGS, not transactions.** Each row is:
+- `filer_name` — committee/person that filed
+- `report_type` — `Initial` | `Supplemental` | `Amended` | `Excel`
+- `filed_date` — as shown on the SOS page, e.g. `24 Jun 2026`
+- `pdf_url` — direct link to the filing PDF
+- `cycle_year` — calendar year of the filing (from its file path)
 
-See [VRKA and Prop 211](VRKA-and-Prop-211) for context.
+To see the original-source contributors / campaign-media spending inside a filing, **fetch its `pdf_url`**. There is no `committee_id` in the result, so cross-reference to the underlying committee by name.
+
+> **Why not SeeTheMoney?** The upstream `VRKASearch` DataTables endpoint is a dead stub — it returns a frozen ~11-row July-2024 snapshot regardless of cycle, dates, or filer. Prop 211 filings aren't surfaced through SeeTheMoney for 2026+, so the tool scrapes the authoritative SOS page. See [SeeTheMoney API Quirks](SeeTheMoney-API-Quirks) and [VRKA and Prop 211](VRKA-and-Prop-211).
 
 ---
 
 ## sos_committee_reports
 
-List the campaign-finance reports a committee has filed.
+List the campaign-finance reports a single committee has filed.
 
 | Input | Type | Default |
 |-------|------|---------|
@@ -138,9 +143,83 @@ List the campaign-finance reports a committee has filed.
 | `start` | int | 0 |
 | `length` | int 1–200 | 50 |
 
-**Returns:** report name, report type, filing date, period begin/end, total income/expense, cash on hand.
+**Returns:** for each filed report:
+- `filer_id`, `filer_name`
+- `report_name` — e.g. "2026 - May Pre-Election", "2025 - August Post-Election (Q3)"
+- `reporting_period` — raw "YYYY-MM-DD - YYYY-MM-DD"
+- `reporting_period_start`, `reporting_period_end` — parsed
+- `filing_date` — ISO 8601, parsed from `OriginalFilingDate`
+- `last_amended_date` — ISO 8601, or null if never amended
+- `status` — "On Time", "1 Day(s) Late", etc.
+- `cycle_year`, `committee_report_id`
+- `pdf_url` — fully-qualified `https://seethemoney.az.gov/PublicReports/{cycle}/{guid}.pdf`
+- `raw` — original upstream row
 
 Useful for verifying compliance ("did this PAC file all its required quarterly reports") or pulling raw filing metadata.
+
+---
+
+## sos_report_search
+
+Global filing search across all committees in a date window — answers "what was filed this month?" type questions without iterating per-filer.
+
+| Input | Type | Default |
+|-------|------|---------|
+| `start_date` | string YYYY-MM-DD | required |
+| `end_date` | string YYYY-MM-DD | required |
+| `cycle` | int | 2026 |
+| `filer_type` | "candidate" \| "pac" \| "party" \| "officeholder" | — |
+| `filer_name` | string (substring match upstream) | — |
+| `start` | int | 0 |
+| `length` | int 1–200 | 100 |
+
+**Returns:** same `NormalizedReport` shape as `sos_committee_reports`.
+
+**Common patterns:**
+
+- *Every PAC's May Pre-Election filing:*
+  `start_date=2026-05-01, end_date=2026-05-31, filer_type=pac` → ~286 rows
+- *Every late-filed quarterly this cycle:*
+  `start_date=2026-01-15, end_date=2026-01-31` then filter `status` client-side for "Late"
+- *All filings by a specific filer-name substring across the cycle:*
+  `start_date=2025-01-01, end_date=2026-12-31, filer_name="victory"`
+
+**Notes:**
+
+- Upstream requires `Position=Support` even though it's nonsensical for report search; the wrapper hardcodes it.
+- Date filter applies to *filing* date, not reporting-period date.
+
+---
+
+## sos_report_amendments
+
+Get the prior versions in the amendment chain for a campaign-finance report. Wraps the `GetAmendedReports` endpoint, which returns earlier filings (original + intermediate amendments) for a given `CommitteeReportId`, oldest first.
+
+| Input | Type | Default |
+|-------|------|---------|
+| `committee_report_id` | int | required |
+
+**Returns:** an array of prior versions, each with:
+- `committee_report_id`, `report_name` (e.g. "Period Report - May Pre-Election")
+- `due_date`, `date_filed` (ISO 8601, parsed from MS-JSON)
+- `pdf_url` — fully-qualified (already absolute upstream, unlike ReportSearch)
+- `cycle_name` (e.g. "2026")
+- `is_filed`, `is_processed`
+- `raw`
+
+**Chain semantics (important):**
+
+- The queried report is **NOT** included in its own response.
+- Querying an **original** that has never been amended returns an empty array.
+- Querying the **first amendment** in a chain returns 1 prior (the original).
+- Querying the **N-th amendment** returns N prior versions (original + N-1 intermediates).
+- Rows from `sos_committee_reports` or `sos_report_search` with non-null `last_amended_date` are guaranteed to return at least one prior version here.
+
+**Common patterns:**
+
+- *Build the full version history of a report:* call `sos_report_amendments(committee_report_id=X)` and prepend the result to your row for X — you get the complete oldest-to-newest chain.
+- *Detect rapid-fire amendments:* multiple `date_filed` timestamps clustered within minutes/hours suggests the filer was patching obvious errors immediately after the initial filing.
+- *Audit defensive housekeeping:* query an amendment chain and compare each prior PDF against the original to see exactly what changed.
 
 ---
 

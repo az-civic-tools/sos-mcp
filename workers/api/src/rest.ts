@@ -5,6 +5,8 @@ import {
   listByType,
   listCycles,
   lookupEntity,
+  reportAmendments,
+  reportSearch,
   vrkaSearch,
 } from "./queries";
 import { withCache, cacheKey } from "./cache";
@@ -164,14 +166,61 @@ export async function handleRest(request: Request, env: Env): Promise<Response> 
     return json({ filters: input, ...data, disclaimer: DISCLAIMER });
   }
 
+  // GET /api/sos/reports?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&cycle=&filer_type=&filer=&start=&length=
+  if (path === "/api/sos/reports") {
+    const startDate = qp.get("start_date");
+    const endDate = qp.get("end_date");
+    if (!startDate || !endDate) {
+      return json(
+        { error: "start_date and end_date (YYYY-MM-DD) are required", disclaimer: DISCLAIMER },
+        { status: 400 }
+      );
+    }
+    const filerTypeStr = qp.get("filer_type")?.toLowerCase();
+    const FILER_TYPE_IDS: Record<string, number> = {
+      candidate: 1,
+      pac: 2,
+      party: 3,
+      officeholder: 4,
+    };
+    const input = {
+      startDate,
+      endDate,
+      cycle: int(qp.get("cycle"), 2026),
+      filer_type_id: filerTypeStr ? FILER_TYPE_IDS[filerTypeStr] : undefined,
+      filer_name: qp.get("filer") ?? undefined,
+      start: int(qp.get("start"), 0),
+      length: int(qp.get("length"), 100),
+    };
+    const data = await withCache(
+      env,
+      cacheKey(["repsearch", JSON.stringify(input)]),
+      bypass,
+      () => reportSearch(env, input)
+    );
+    return json({ filters: input, ...data, disclaimer: DISCLAIMER });
+  }
+
+  // GET /api/sos/amendments/:committee_report_id
+  m = path.match(/^\/api\/sos\/amendments\/(\d+)$/);
+  if (m) {
+    const id = parseInt(m[1], 10);
+    const data = await withCache(
+      env,
+      cacheKey(["amend", id]),
+      bypass,
+      () => reportAmendments(env, id)
+    );
+    return json(
+      { committee_report_id: id, count: data.length, prior_versions: data, disclaimer: DISCLAIMER }
+    );
+  }
+
   // GET /api/sos/vrka?...
   if (path === "/api/sos/vrka") {
     const input = {
       cycle: int(qp.get("cycle"), 2026),
       filer_name: qp.get("filer") ?? undefined,
-      filer_id: qp.get("filer_id") ? parseInt(qp.get("filer_id")!, 10) : undefined,
-      donor_name: qp.get("donor") ?? undefined,
-      low_amount: qp.get("min") ? parseInt(qp.get("min")!, 10) : undefined,
       start: int(qp.get("start"), 0),
       length: int(qp.get("length"), 50),
     };

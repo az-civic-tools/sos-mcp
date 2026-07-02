@@ -39,7 +39,7 @@ GET /Reporting/{Lookup}?Id=123
 ```
 Returns small JSON.
 
-## The 13 gotchas
+## The 15 gotchas
 
 ### 1. Filter params go in the URL, body holds DataTables state
 
@@ -137,6 +137,28 @@ The upstream is fronted by Cloudflare with `__cf_bm` bot management. Sustained h
 - Sets `X-Requested-With: XMLHttpRequest` to match UI behavior
 
 If you self-host and run sustained crawls, expect the bot challenge. Drive via headless browser (Playwright/Puppeteer) for export-tier scraping if you must.
+
+### 14. The hash parser does NOT decode `%7C` — pipes must be literal
+
+Entity-detail URLs use a pipe-delimited URL hash:
+
+```
+https://seethemoney.az.gov/Reporting/Explore#JurisdictionId=0|Page=36|startYear=2025|endYear=2026|entityId=1206|View=Detail|TablePage=1|TableLength=10
+```
+
+If anything in the path from MCP response → markdown renderer → user click re-encodes `|` to `%7C`, the parser collapses everything into a single bad key (the first param becomes literally `JurisdictionId=0%7CPage=36%7CstartYear=...`), the page falls back to `Page=1` (landing), and the `entityId` is lost. Verified via Playwright on 2026-05-09.
+
+When emitting these URLs from any system whose output transits a markdown layer (chat, MCP responses, READMEs), paste the raw URL with literal pipes — do not URL-encode them.
+
+`{detailPage}` per entity type: 24 (candidate), 36 (PAC), 42 (party), 54 (organization), 62 (IE), 72 (ballot measure). The page redirects to add `IsLessActive=false|ShowOfficeHolder=false` automatically.
+
+This MCP doesn't currently emit hash URLs in tool output (we return `entity_id`, `pdf_url`, and structured fields, leaving URL-construction to the caller). If you add a "view in portal" link helper later, build URLs with literal `|` and have your renderer treat them as opaque strings.
+
+### 15. `VRKASearch` is a dead stub — don't use it for VRKA data
+
+`POST /Reporting/VRKASearch` ignores every filter you send it (cycle, dates, `FilerId`, `FilerName`) and returns the same frozen ~11-row snapshot of July-2024 filings every time — verified by sending six param variations including *none at all*, all identical. Prop 211 VRKA filings are simply not surfaced through SeeTheMoney for 2026+.
+
+The authoritative, current source is the AZ SOS page itself: `https://azsos.gov/elections/campaign-finance/vrka-reporting`. `sos_vrka_search` scrapes it. Note the page mixes two table layouts — a flat 2024 archive (`apps.azsos.gov/files/vrka/2024/`) and a Drupal-views 2026 layout (`azsos.gov/sites/default/files/vrka/2026/`) with the date in a `<time>` cell, filer in `.views-field-name`, and type + PDF link in the type-of-report cell — so parse per-`<tr>` by column, not by a flat text scan.
 
 ## What this means for self-hosting
 

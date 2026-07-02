@@ -7,6 +7,8 @@ import {
   committeeTransactions,
   listByType,
   lookupEntity,
+  reportAmendments,
+  reportSearch,
   vrkaSearch,
 } from "./queries";
 import { DISCLAIMER, type Env } from "./types";
@@ -211,14 +213,15 @@ function buildServer(env: Env): McpServer {
     "sos_vrka_search",
     {
       description:
-        "List Prop 211 Voter's Right To Know Act (VRKA) filings. Returns the FILING records " +
-        "(committee, report UUID, filing date) for committees that crossed the $50K threshold. " +
-        "To see the underlying transactions/donors in a VRKA report, use sos_search_transactions or " +
-        "fetch the raw PDF via the report_id.",
+        "List Prop 211 Voter's Right To Know Act (VRKA) filings for committees that " +
+        "crossed the $50K campaign-media-spending threshold. Scraped live from the AZ SOS " +
+        "VRKA index (azsos.gov); returns each filing's filer name, report type " +
+        "(Initial/Supplemental/Amended), filing date, and a direct PDF URL. Filter by cycle " +
+        "(2-year window) and/or filer_name substring. To see the donors/spending inside a " +
+        "filing, fetch its pdf_url.",
       inputSchema: {
         cycle: z.number().int().optional(),
         filer_name: z.string().optional(),
-        filer_id: z.number().int().optional(),
         start: z.number().int().min(0).optional(),
         length: z.number().int().min(1).max(200).optional(),
       },
@@ -231,8 +234,9 @@ function buildServer(env: Env): McpServer {
         };
       }
       const lines = data.rows.map((r) => {
-        const filed = r.filed_at ? r.filed_at.slice(0, 10) : "?";
-        return `${filed}  committee_id=${r.committee_id}  ${r.committee_name}  report_id=${r.report_id}`;
+        const filed = r.filed_date ?? "?";
+        const type = r.report_type ? `[${r.report_type}]` : "";
+        return `${filed}  ${r.filer_name} ${type}\n    ${r.pdf_url}`;
       });
       return {
         content: [
@@ -251,7 +255,11 @@ function buildServer(env: Env): McpServer {
   server.registerTool(
     "sos_committee_reports",
     {
-      description: "List filed campaign-finance reports for a committee by FilerId.",
+      description:
+        "List filed campaign-finance reports for a committee by FilerId. " +
+        "Returns each report's name (e.g. '2026 - May Pre-Election'), reporting " +
+        "period, filing date, status (e.g. 'On Time', 'N Day(s) Late'), and a " +
+        "direct PDF URL. Use sos_lookup first if you don't know the FilerId.",
       inputSchema: {
         filer_id: z.number().int(),
         cycle: z.number().int().optional(),
@@ -277,12 +285,7 @@ function buildServer(env: Env): McpServer {
           ],
         };
       }
-      const lines = data.rows.map((r) => {
-        const name = (r.ReportName as string | undefined) ?? "(report)";
-        const filed = (r.FilingDate as string | undefined) ?? "?";
-        const total = r.TotalIncome ? `, income $${(r.TotalIncome as number).toLocaleString()}` : "";
-        return `${filed.slice(0, 10)}  ${name}${total}`;
-      });
+      const lines = data.rows.map(formatReport);
       return {
         content: [
           {
@@ -297,7 +300,189 @@ function buildServer(env: Env): McpServer {
     }
   );
 
+  server.registerTool(
+    "sos_report_search",
+    {
+      description:
+        "Global campaign-finance report search across ALL committees in a date " +
+        "window. Useful for surveys like 'every PAC's May Pre-Election filing' or " +
+        "'every late filing this quarter'. Returns each report's filer, name, " +
+        "period, filing date, status, and direct PDF URL. Filter by filer type " +
+        "(candidate/pac/party/officeholder) and/or filer name substring.",
+      inputSchema: {
+        start_date: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD")
+          .describe("Inclusive lower bound on filing date (YYYY-MM-DD). Required."),
+        end_date: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD")
+          .describe("Inclusive upper bound on filing date (YYYY-MM-DD). Required."),
+        cycle: z
+          .number()
+          .int()
+          .optional()
+          .describe("Election cycle year (e.g. 2024, 2026). Defaults to 2026."),
+        filer_type: z
+          .enum(["candidate", "pac", "party", "officeholder"])
+          .optional()
+          .describe("Filter to a single filer category. Maps to upstream FilerTypeId."),
+        filer_name: z
+          .string()
+          .optional()
+          .describe("Substring match against committee/candidate filer name."),
+        start: z.number().int().min(0).optional(),
+        length: z.number().int().min(1).max(200).optional(),
+      },
+    },
+    async ({ start_date, end_date, cycle, filer_type, filer_name, start, length }) => {
+      const data = await reportSearch(env, {
+        startDate: start_date,
+        endDate: end_date,
+        cycle: cycle ?? 2026,
+        filer_type_id: filer_type ? FILER_TYPE_IDS[filer_type] : undefined,
+        filer_name,
+        start: start ?? 0,
+        length: length ?? 100,
+      });
+      if (data.rows.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `No reports filed between ${start_date} and ${end_date}` +
+                (filer_type ? ` (filer_type=${filer_type})` : "") +
+                (filer_name ? ` matching "${filer_name}"` : "") +
+                `.`,
+            },
+          ],
+        };
+      }
+      const filterDesc =
+        (filer_type ? ` filer_type=${filer_type}` : "") +
+        (filer_name ? ` filer_name~"${filer_name}"` : "");
+      const lines = data.rows.map(formatReportWithFiler);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Reports filed ${start_date} to ${end_date}${filterDesc} ` +
+              `(${data.rows.length} of ${data.total}):\n\n` +
+              lines.join("\n") +
+              `\n\n${DISCLAIMER}`,
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerTool(
+    "sos_report_amendments",
+    {
+      description:
+        "Get the prior versions in the amendment chain for a campaign-finance " +
+        "report. Wraps GetAmendedReports. Returns earlier filings (original + " +
+        "intermediate amendments), oldest first. The queried report is NOT " +
+        "included — it's the 'current' version. An empty result means either " +
+        "an original report that has never been amended OR the first filing " +
+        "in a chain. To get a `committee_report_id`, use sos_committee_reports " +
+        "or sos_report_search and inspect the `committee_report_id` field; " +
+        "rows with non-null `last_amended_date` are guaranteed to return at " +
+        "least one prior version here.",
+      inputSchema: {
+        committee_report_id: z
+          .number()
+          .int()
+          .describe("CommitteeReportId from sos_committee_reports/sos_report_search."),
+      },
+    },
+    async ({ committee_report_id }) => {
+      const data = await reportAmendments(env, committee_report_id);
+      if (data.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: `No prior versions for committee_report_id=${committee_report_id} — either an original never amended, or the first filing in a chain.`,
+            },
+          ],
+        };
+      }
+      const lines = data.map(formatAmendedReport);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Prior versions of committee_report_id=${committee_report_id} ` +
+              `(${data.length} prior version${data.length === 1 ? "" : "s"}, oldest first):\n\n` +
+              lines.join("\n") +
+              `\n\n${DISCLAIMER}`,
+          },
+        ],
+      };
+    }
+  );
+
   return server;
+}
+
+const FILER_TYPE_IDS = {
+  candidate: 1,
+  pac: 2,
+  party: 3,
+  officeholder: 4,
+} as const;
+
+function formatAmendedReport(r: {
+  committee_report_id: number;
+  report_name: string;
+  date_filed: string | null;
+  cycle_name: string;
+  pdf_url: string;
+}): string {
+  const filed = r.date_filed ? r.date_filed.slice(0, 10) : "?";
+  return (
+    `${filed}  ${r.report_name} (cycle ${r.cycle_name})  committee_report_id=${r.committee_report_id}\n` +
+    `              ${r.pdf_url || "(no PDF URL)"}`
+  );
+}
+
+function formatReport(r: {
+  report_name: string;
+  reporting_period: string;
+  filing_date: string | null;
+  status: string;
+  pdf_url: string;
+}): string {
+  const filed = r.filing_date ? r.filing_date.slice(0, 10) : "?";
+  const status = r.status ? `  [${r.status}]` : "";
+  const period = r.reporting_period ? ` (period ${r.reporting_period})` : "";
+  return (
+    `${filed}  ${r.report_name}${period}${status}\n` +
+    `              ${r.pdf_url || "(no PDF URL)"}`
+  );
+}
+
+function formatReportWithFiler(r: {
+  filer_id: number;
+  filer_name: string;
+  report_name: string;
+  reporting_period: string;
+  filing_date: string | null;
+  status: string;
+  pdf_url: string;
+}): string {
+  const filed = r.filing_date ? r.filing_date.slice(0, 10) : "?";
+  const status = r.status ? `  [${r.status}]` : "";
+  const period = r.reporting_period ? ` (period ${r.reporting_period})` : "";
+  return (
+    `${filed}  ${r.filer_name} (filer_id=${r.filer_id})\n` +
+    `              ${r.report_name}${period}${status}\n` +
+    `              ${r.pdf_url || "(no PDF URL)"}`
+  );
 }
 
 function formatTx(t: {

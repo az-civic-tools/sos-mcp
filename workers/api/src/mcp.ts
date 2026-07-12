@@ -238,6 +238,9 @@ function buildServer(env: Env): McpServer {
         const type = r.report_type ? `[${r.report_type}]` : "";
         return `${filed}  ${r.filer_name} ${type}\n    ${r.pdf_url}`;
       });
+      const staleNote = data.stale
+        ? `\n\n⚠ Live azsos.gov source is temporarily unavailable; showing last-known-good data as of ${data.as_of ?? "an earlier fetch"}.`
+        : "";
       return {
         content: [
           {
@@ -245,6 +248,7 @@ function buildServer(env: Env): McpServer {
             text:
               `Found ${data.total} VRKA filings, showing ${data.rows.length}:\n\n` +
               lines.join("\n") +
+              staleNote +
               `\n\n${DISCLAIMER}`,
           },
         ],

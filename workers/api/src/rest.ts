@@ -7,6 +7,7 @@ import {
   lookupEntity,
   reportAmendments,
   reportSearch,
+  storeVrkaSnapshot,
   vrkaSearch,
 } from "./queries";
 import { withCache, cacheKey } from "./cache";
@@ -44,16 +45,81 @@ const VALID_TYPES: EntityKind[] = [
   "BallotMeasure",
 ];
 
+/**
+ * POST /api/sos/vrka/ingest — accept a VRKA snapshot from an off-Cloudflare job.
+ * Body: `{ "rows": VRKAFiling[] }` (a bare array is also accepted).
+ * Auth: `Authorization: Bearer <VRKA_INGEST_TOKEN>`. Disabled (503) if the
+ * secret isn't configured. A bad/empty payload is a 400 and does not overwrite
+ * the existing snapshot.
+ */
+async function handleVrkaIngest(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") {
+    return json({ error: "method not allowed; use POST" }, { status: 405 });
+  }
+  if (!env.VRKA_INGEST_TOKEN) {
+    return json({ error: "ingest not configured" }, { status: 503 });
+  }
+  const auth = request.headers.get("authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (!token || token !== env.VRKA_INGEST_TOKEN) {
+    return json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return json({ error: "body must be valid JSON" }, { status: 400 });
+  }
+  const rows = Array.isArray(payload)
+    ? payload
+    : (payload as { rows?: unknown } | null)?.rows;
+
+  try {
+    const result = await storeVrkaSnapshot(env, rows);
+    return json({ ok: true, stored: result.count, at: result.at });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return json({ error: "invalid payload", detail }, { status: 400 });
+  }
+}
+
 export async function handleRest(request: Request, env: Env): Promise<Response> {
+  // Resilience: never let a thrown upstream error (blocked scrape, upstream 5xx,
+  // parse failure) escape as an uncaught Worker exception (Cloudflare 1101/500).
+  // One dead source should degrade to a clean 502 for that route, not take the
+  // whole Worker down. The morning sweep can then tell "source blocked" (502)
+  // apart from "worker broken" (500/1101).
+  try {
+    return await routeRest(request, env);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return json(
+      { error: "upstream request failed", detail, disclaimer: DISCLAIMER },
+      { status: 502 }
+    );
+  }
+}
+
+async function routeRest(request: Request, env: Env): Promise<Response> {
   if (request.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
-  }
-  if (request.method !== "GET") {
-    return json({ error: "method not allowed" }, { status: 405 });
   }
 
   const url = new URL(request.url);
   const path = url.pathname;
+
+  // POST /api/sos/vrka/ingest — off-Cloudflare loader for VRKA data.
+  // The Worker itself can't fetch azsos.gov (Cloudflare-origin IP is WAF-blocked),
+  // so an external job pushes fetched-and-parsed filings here. Bearer-authenticated.
+  if (path === "/api/sos/vrka/ingest") {
+    return handleVrkaIngest(request, env);
+  }
+
+  if (request.method !== "GET") {
+    return json({ error: "method not allowed" }, { status: 405 });
+  }
+
   const qp = url.searchParams;
   const bypass = qp.get("nocache") === "1";
 

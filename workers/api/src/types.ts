@@ -3,6 +3,9 @@ export interface Env {
   USER_AGENT: string;
   SITE_NAME: string;
   CACHE_TTL_SECONDS: string;
+  // Bearer token for the off-Cloudflare VRKA ingest endpoint. Set as a Worker
+  // secret (never committed). When unset, POST /api/sos/vrka/ingest is disabled.
+  VRKA_INGEST_TOKEN?: string;
 }
 
 export const DISCLAIMER =

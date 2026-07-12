@@ -9,3 +9,6 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+
+# Local investigation / handoff notes (not for commit)
+INVESTIGATION_*.md
